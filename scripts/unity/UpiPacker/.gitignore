@@ -1,0 +1,17 @@
+Library
+Temp
+obj
+Logs
+UserSettings
+*.sln
+*.csproj
+.idea
+.vs
+*.DS_Store
+
+# This project exists only to host the signing menu item, so its generated settings carry no
+# information worth versioning. ProjectVersion.txt is the exception: it pins the Editor, and the
+# Editor version is what decides whether signed packing is available at all.
+ProjectSettings/*
+!ProjectSettings/ProjectVersion.txt
+Packages/packages-lock.json

@@ -23,6 +23,16 @@ author_name = "Keep Simple"
 author_email = "support@keepsimple.net"
 author_url = "https://keepsimple.net"
 
+# Unity organization that owns, and signs, the published packages. Unity began checking tarball
+# signatures in 6.3 and enforces a configurable trust policy from 6.7, so an unsigned package is
+# refused outright under the two stricter thresholds. Signing is done by Unity's own pack step --
+# a signature cannot be attached to a tarball after the fact -- which is why release.py repacks
+# each archive through the Editor rather than shipping what `tar` produced.
+#
+# Not a secret: consumers are shown the signing organization by design, so they can tell who owns
+# the package. It does mean a signed build needs an Editor signed in as a member of this org.
+owner_org_id = "1375991998542"
+
 # displayName prefix. Empty means leave "Apple.Core", "Apple.GameController" and the rest alone, which is the
 # intent here: in a display name "Apple" names the platform these plug-ins target, not the publisher of the
 # package. Apache 2.0 section 6 withholds trademark rights for identifying *your* product, and keeping the

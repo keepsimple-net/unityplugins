@@ -35,9 +35,19 @@ Examples:
 
     ./release.py --author "Keep Simple Ltd" -c DCDDB4C3C10818ED43028F311D9B6925D3E3AD2C
         Any field of publisher.toml can be overridden for a one-off build without editing the file.
+
+    ./release.py --sign -o dist
+        Build, then stage the packages for signing and stop. Unity signs a package only at pack time, and only from
+        an Editor holding a signed-in user token, so signing is a menu item in scripts/unity/UpiPacker rather than
+        something this script can drive unattended. Finish with --collect-signed.
+
+    ./release.py --collect-signed -o dist
+        Verify what the Editor produced -- signature present, payload byte-identical to the unsigned build, commit
+        stamp matching the staged revision -- and copy it to the output folder.
 """
 
 import argparse
+import hashlib
 import json
 import os
 import pathlib
@@ -46,12 +56,16 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent
 ALL_PLUGINS = ["Accessibility", "BackgroundAssets", "Core", "CoreHaptics", "GameController",
                "GameKit", "PHASE", "SpatialController", "StoreKit"]
 KEYCHAIN_PASSWORD_VARIABLE = "UPI_KEYCHAIN_PASSWORD"
+# Where the signing hand-off lives: the unsigned tarballs, the packages extracted for the Editor to pack,
+# the job it reads and the result it writes. Build output, and gitignored as such.
+SIGN_ROOT = REPO_ROOT / ".release-sign"
 
 sys.path.insert(0, str(REPO_ROOT / "scripts" / "python"))
 import upi_publisher  # noqa: E402  -- needs REPO_ROOT above to be importable
@@ -276,6 +290,220 @@ def verify_packages(build_output, plugins, expect_identity, expect_bundle_prefix
     return True
 
 
+def origin_url():
+    """The origin URL, which is what Unity stamps into package.json when it packs from inside a working tree."""
+    return git("remote", "get-url", "origin", check=False)
+
+
+def package_contents(tarball):
+    """Digest and mode of every real file in a package tarball.
+
+    Three kinds of entry are left out, because they differ by construction between a `tar` archive and one Unity
+    packed, and comparing them would report a difference for every file rather than a real one:
+
+      - AppleDouble sidecars (._name). macOS tar writes one per file that carries extended attributes; Unity's
+        pack writes none. They are inert -- Unity ignores dot files -- but there are hundreds per package.
+      - Directory entries. `tar` records them, Unity records only files.
+      - The attestation, which is the thing signing adds.
+
+    Modes are compared alongside digests because the payload includes Mach-O binaries inside frameworks and
+    bundles, and a repack that dropped their executable bit would be a real regression that a content-only
+    comparison would miss.
+    """
+    contents = {}
+    with tarfile.open(tarball) as archive:
+        for member in archive.getmembers():
+            if not member.isfile():
+                continue
+            if member.name.rsplit("/", 1)[-1].startswith("._"):
+                continue
+            if member.name.endswith(".attestation.p7m"):
+                continue
+            digest = hashlib.sha256(archive.extractfile(member).read()).hexdigest()
+            contents[member.name] = (digest, member.mode)
+    return contents
+
+
+def package_manifest(tarball):
+    """The parsed package.json from a package tarball."""
+    with tarfile.open(tarball) as archive:
+        return json.load(archive.extractfile("package/package.json"))
+
+
+def package_is_signed(tarball):
+    with tarfile.open(tarball) as archive:
+        return any(member.name.endswith(".attestation.p7m") for member in archive.getmembers())
+
+
+def signing_instructions(job):
+    return (f"  1. Open {REPO_ROOT / 'scripts' / 'unity' / 'UpiPacker'} through Unity Hub,\n"
+            f"     signed in as a member of organization {job['ownerOrgId']}.\n"
+            f"     The Hub is what hands the Editor the session token signing needs; an Editor launched from a\n"
+            f"     script has none and Client.Pack refuses.\n"
+            f"  2. Keep Simple > Sign Staged Packages.\n"
+            f"  3. {sys.argv[0]} --collect-signed -o <output>")
+
+
+def extract_package(tarball, destination):
+    """Unpacks a package tarball, preserving modes."""
+    # The "data" filter would normalise permissions, which would strip the executable bit from the Mach-O
+    # binaries inside each framework. "tar" keeps them. The argument only exists from Python 3.12.
+    keywords = {"filter": "tar"} if hasattr(tarfile, "data_filter") else {}
+    with tarfile.open(tarball) as archive:
+        archive.extractall(destination, **keywords)
+
+
+def stage_for_signing(build_output, owner_org_id):
+    """Extracts the built packages so the Editor can repack them signed, and writes the job it reads.
+
+    Staging happens inside the repository on purpose. Unity's pack adds a package.json "repository" block -- the
+    origin URL and HEAD -- whenever the folder it packs sits in a git working tree, and that stamp is the only
+    provenance the package itself carries. It is worth having, so this insists on a clean tree: a stamp taken over
+    uncommitted edits names a commit that does not describe what was packed, which is worse than no stamp at all.
+    """
+    dirty = git("status", "--porcelain")
+    if dirty:
+        listing = "\n".join(f"         {line}" for line in dirty.splitlines())
+        sys.exit("error: --sign needs a clean working tree, because Unity stamps each package with HEAD and a\n"
+                 "       stamp taken over uncommitted edits would name a commit that does not describe what was\n"
+                 f"       packed. Commit or stash first:\n{listing}")
+
+    revision = git("rev-parse", "HEAD")
+    unsigned_directory = SIGN_ROOT / "unsigned"
+    staging = SIGN_ROOT / "staging"
+    signed = SIGN_ROOT / "signed"
+    for directory in (unsigned_directory, staging, signed):
+        if directory.exists():
+            shutil.rmtree(directory)
+        directory.mkdir(parents=True)
+
+    packages = []
+    for tarball in sorted(build_output.glob("*.tgz")):
+        shutil.copy2(tarball, unsigned_directory / tarball.name)
+        name = tarball.name[: -len(".tgz")]
+        destination = staging / name
+        destination.mkdir()
+        extract_package(tarball, destination)
+        package_folder = destination / "package"
+        if not (package_folder / "package.json").is_file():
+            sys.exit(f"error: {tarball.name} does not contain package/package.json")
+        packages.append({"name": name, "packageFolder": str(package_folder)})
+        print(f"  staged {name}")
+
+    job = {"ownerOrgId": owner_org_id,
+           "outputFolder": str(signed),
+           "expectedRevision": revision,
+           "expectedRepositoryUrl": origin_url(),
+           "packages": packages}
+    (SIGN_ROOT / "job.json").write_text(json.dumps(job, indent=2) + "\n")
+    stale_result = SIGN_ROOT / "result.json"
+    if stale_result.exists():
+        stale_result.unlink()
+
+    print(f"\n  {len(packages)} package(s) staged at {staging}")
+    print(f"  revision to be stamped: {revision[:10]}")
+    print(f"  repository to be stamped: {job['expectedRepositoryUrl'] or '(no origin remote)'}")
+    print("\nSigning is a manual step:")
+    print(signing_instructions(job))
+
+
+def collect_signed(final_output):
+    """Verifies what the Editor signed against the unsigned build, then copies it to the release folder."""
+    job_path = SIGN_ROOT / "job.json"
+    result_path = SIGN_ROOT / "result.json"
+    if not job_path.is_file():
+        sys.exit(f"error: no staged signing job at {job_path}. Run --sign first.")
+
+    job = json.loads(job_path.read_text())
+    if not result_path.is_file():
+        sys.exit(f"error: {result_path} does not exist, so nothing has been signed yet.\n"
+                 f"{signing_instructions(job)}")
+
+    result = json.loads(result_path.read_text())
+    print(f"  Editor {result.get('editorVersion')}, organization {result.get('ownerOrgId')}")
+    print(f"  the Editor reports {result.get('succeeded')} signed and {result.get('failed')} failed")
+
+    entries = result.get("packages", [])
+    unsigned_entries = [entry for entry in entries if entry.get("status") != "signed"]
+    for entry in unsigned_entries:
+        print(f"  FAILED {entry.get('name')}: {entry.get('error')}")
+    if unsigned_entries:
+        sys.exit(f"error: {len(unsigned_entries)} package(s) did not sign.")
+    if len(entries) != len(job["packages"]):
+        sys.exit(f"error: the job staged {len(job['packages'])} package(s) but the result covers {len(entries)}.")
+
+    problems = []
+    collected = []
+    for entry in entries:
+        name = entry["name"]
+        signed_tarball = pathlib.Path(entry["tarballPath"])
+        unsigned_tarball = SIGN_ROOT / "unsigned" / f"{name}.tgz"
+
+        if not signed_tarball.is_file():
+            problems.append(f"{name}: reported signed, but {signed_tarball} is missing")
+            continue
+        if not unsigned_tarball.is_file():
+            problems.append(f"{name}: no unsigned counterpart at {unsigned_tarball} to compare against")
+            continue
+        if not package_is_signed(signed_tarball):
+            problems.append(f"{name}: no attestation inside the archive")
+
+        before = package_contents(unsigned_tarball)
+        after = package_contents(signed_tarball)
+        manifest_path = "package/package.json"
+        # The manifest is compared parsed, below: Unity reformats it and adds the repository block.
+        before.pop(manifest_path, None)
+        after.pop(manifest_path, None)
+
+        missing = sorted(set(before) - set(after))
+        added = sorted(set(after) - set(before))
+        changed = sorted(path for path in set(before) & set(after) if before[path] != after[path])
+        if missing or added or changed:
+            problems.append(f"{name}: payload differs -- {len(missing)} missing, {len(added)} added, "
+                            f"{len(changed)} changed (e.g. {(missing + added + changed)[:3]})")
+
+        before_manifest = package_manifest(unsigned_tarball)
+        after_manifest = package_manifest(signed_tarball)
+        stamp = after_manifest.pop("repository", None)
+        if before_manifest != after_manifest:
+            differing = sorted(key for key in set(before_manifest) | set(after_manifest)
+                               if before_manifest.get(key) != after_manifest.get(key))
+            problems.append(f"{name}: package.json changed beyond the repository stamp: {differing}")
+
+        if stamp is None:
+            problems.append(f"{name}: no repository stamp, so the package carries no commit provenance")
+        else:
+            if stamp.get("revision") != job["expectedRevision"]:
+                problems.append(f"{name}: stamped revision {stamp.get('revision', '')[:10]} but the job staged "
+                                f"{job['expectedRevision'][:10]}")
+            if job.get("expectedRepositoryUrl") and stamp.get("url") != job["expectedRepositoryUrl"]:
+                problems.append(f"{name}: stamped repository {stamp.get('url')} but origin is "
+                                f"{job['expectedRepositoryUrl']}")
+
+        collected.append((name, signed_tarball, len(after)))
+
+    if problems:
+        print()
+        for problem in problems:
+            print(f"  {problem}")
+        sys.exit(f"error: {len(problems)} problem(s); nothing collected.")
+
+    print(f"\n  verified {len(collected)} package(s): signature present, payload and modes byte-identical to the")
+    print(f"  unsigned build, manifest unchanged apart from a repository stamp at "
+          f"{job['expectedRevision'][:10]}")
+
+    print("\nCollecting")
+    for name, signed_tarball, file_count in collected:
+        destination = final_output / signed_tarball.name
+        shutil.copy2(signed_tarball, destination)
+        print(f"  {destination}  ({file_count} files)")
+
+    for directory in (SIGN_ROOT / "staging", SIGN_ROOT / "unsigned"):
+        shutil.rmtree(directory, ignore_errors=True)
+    print(f"\n  removed the extracted copies under {SIGN_ROOT}; job.json and result.json kept for the record")
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -304,6 +532,12 @@ def main():
     parser.add_argument("--bundle-prefix",
                         help="Native bundle identifier prefix. Applied as a build setting, so it needs no file edit. "
                              "Defaults to --package-prefix when rebranding.")
+    parser.add_argument("--sign", action="store_true",
+                        help="Stage the built packages for signing in the Editor instead of collecting them. "
+                             "Unity signs only at pack time and only from a signed-in Editor, so this stops "
+                             "with instructions; finish with --collect-signed.")
+    parser.add_argument("--collect-signed", action="store_true", dest="collect_signed",
+                        help="Verify and collect what the Editor signed. Builds nothing.")
     parser.add_argument("--in-place", action="store_true",
                         help="Build in the working tree instead of a throwaway snapshot. A rebrand will modify files.")
     args = parser.parse_args()
@@ -334,6 +568,13 @@ def main():
         args.author_url = args.author_url or publisher.author_url
         args.display_prefix = args.display_prefix or publisher.display_prefix
         args.bundle_prefix = args.bundle_prefix or publisher.bundle_prefix
+
+    owner_org_id = publisher.owner_org_id if publisher else ""
+    if args.sign and not owner_org_id:
+        sys.exit("error: --sign needs owner_org_id in publisher.toml. It is the Unity organization a signed\n"
+                 "       package is attributed to, and Client.Pack will not sign without one.")
+    if args.sign and args.collect_signed:
+        sys.exit("error: --sign and --collect-signed are separate phases; the Editor runs between them.")
 
     rebranding = bool(args.package_prefix)
     if rebranding and not args.author:
@@ -366,6 +607,10 @@ def main():
     if not final_output.is_absolute():
         final_output = (REPO_ROOT / final_output).resolve()
     final_output.mkdir(parents=True, exist_ok=True)
+
+    if args.collect_signed:
+        print("Collecting signed packages")
+        return collect_signed(final_output)
 
     worktree = None
     try:
@@ -404,10 +649,14 @@ def main():
                                args.package_prefix, args.author):
             return 1
 
-        print("\nCollecting")
-        for archive in sorted(build_output.glob("*.tgz")):
-            shutil.copy2(archive, final_output / archive.name)
-            print(f"  {final_output / archive.name}")
+        if args.sign:
+            print("\nStaging for signing")
+            stage_for_signing(build_output, owner_org_id)
+        else:
+            print("\nCollecting")
+            for archive in sorted(build_output.glob("*.tgz")):
+                shutil.copy2(archive, final_output / archive.name)
+                print(f"  {final_output / archive.name}")
 
     finally:
         if worktree is not None and worktree.exists():
@@ -416,7 +665,10 @@ def main():
             shutil.rmtree(worktree, ignore_errors=True)
             print(f"\nRemoved snapshot worktree {worktree}")
 
-    print("\nRelease complete.")
+    if args.sign:
+        print("\nStaged, not released: the packages are unsigned until the Editor step above has run.")
+    else:
+        print("\nRelease complete.")
     return 0
 
 

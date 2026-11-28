@@ -23,8 +23,11 @@ DEFAULT_PATH = REPO_ROOT / "publisher.toml"
 
 # Every field the file may set. package_prefix and author_name are required; the rest are optional, and an empty
 # display_prefix means "leave the Apple.* display names alone", which is not the same as "not set".
+#
+# owner_org_id is the Unity organization a signed package is attributed to. Only Unity's own pack step can
+# produce a package signature, so it is release.py that consumes this, not upi_rebrand.py.
 REQUIRED_FIELDS = ("package_prefix", "author_name")
-OPTIONAL_FIELDS = ("bundle_prefix", "author_email", "author_url", "display_prefix")
+OPTIONAL_FIELDS = ("bundle_prefix", "author_email", "author_url", "display_prefix", "owner_org_id")
 
 
 class Identity:
