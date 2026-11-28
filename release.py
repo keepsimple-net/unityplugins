@@ -645,10 +645,13 @@ def publish_release(tag, packages_directory, expected_names):
     assets = [str(tarball) for tarball in tarballs]
     if existing is None:
         print(f"\n  creating a draft release at {tag}")
+        # --verify-tag attaches the release to the tag that is already on origin instead of letting GitHub create
+        # one. Without it a release records a target branch, and a draft published later would tag whatever the
+        # branch tip had become -- a different commit from the one stamped inside every attached package.
         # A draft, always. The packages have to be tested against a real project and the Asset Store submission
         # has its own timing, neither of which this script knows anything about; going live is one click away.
-        gh("release", "create", tag, "--repo", repository, "--draft", "--title", tag,
-           "--notes-file", str(body_path), *assets)
+        gh("release", "create", tag, "--repo", repository, "--verify-tag", "--target", commit,
+           "--draft", "--title", tag, "--notes-file", str(body_path), *assets)
     else:
         print(f"\n  a release already exists at {tag}; replacing its notes and assets")
         gh("release", "edit", tag, "--repo", repository, "--notes-file", str(body_path))
@@ -657,6 +660,7 @@ def publish_release(tag, packages_directory, expected_names):
     url = gh("release", "view", tag, "--repo", repository, "--json", "url", "--jq", ".url", check=False)
     print(f"\n  {len(assets)} asset(s) attached; description from {RELEASE_NOTES.name} via {body_path.name}")
     if url:
+        # A draft has no public URL yet, so GitHub serves it under an "untagged-<id>" name until it is published.
         print(f"  {url}")
     print("\nDraft, not published. Review it, then:")
     print(f"  gh release edit {tag} --repo {repository} --draft=false")
