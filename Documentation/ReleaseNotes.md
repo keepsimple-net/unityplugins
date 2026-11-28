@@ -1,11 +1,15 @@
 # Release notes template
 
 The recurring half of a GitHub release body for these plug-ins: how to install the packages, and the two
-platform notes that generate most of the support questions. Copy this into the release, replace the
-version table, and add whatever is actually new in that release above it.
+platform notes that generate most of the support questions. Update the version table, then let
+`./release.py --publish <tag>` assemble the release description -- it takes everything below the
+marker and leaves this heading behind. Whatever is actually new in a release goes in the release itself,
+above what this file contributes.
 
 | [Home](../README.md) | [Quick Start Guide](Quickstart.md) | [Build Script](BuildScript.md) | [Redistribution](Redistribution.md) |
 | :---: | :---: | :---: | :---: |
+
+<!-- release-body-begins -->
 
 These are the same packages published free on the Unity Asset Store, kept in sync with it. If you are
 already installing from the store, there is nothing here you need.

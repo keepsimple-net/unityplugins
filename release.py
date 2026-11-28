@@ -44,6 +44,11 @@ Examples:
     ./release.py --collect-signed -o dist
         Verify what the Editor produced -- signature present, payload byte-identical to the unsigned build, commit
         stamp matching the staged revision -- and copy it to the output folder.
+
+    ./release.py --publish 2026.11.28 -o dist
+        Attach those packages to a GitHub release at that tag, as a draft for review. Every package carries the
+        commit it was built from, so this refuses to publish any whose stamp is not the tagged commit: the
+        download and the source it came from cannot drift apart. Builds nothing.
 """
 
 import argparse
@@ -66,6 +71,10 @@ KEYCHAIN_PASSWORD_VARIABLE = "UPI_KEYCHAIN_PASSWORD"
 # Where the signing hand-off lives: the unsigned tarballs, the packages extracted for the Editor to pack,
 # the job it reads and the result it writes. Build output, and gitignored as such.
 SIGN_ROOT = REPO_ROOT / ".release-sign"
+# The release description is assembled from the notes file rather than written per release: everything below the
+# marker is the part that is the same every time. What is new in a release is added in the release itself.
+RELEASE_NOTES = REPO_ROOT / "Documentation" / "ReleaseNotes.md"
+RELEASE_BODY_MARKER = "<!-- release-body-begins -->"
 
 sys.path.insert(0, str(REPO_ROOT / "scripts" / "python"))
 import upi_publisher  # noqa: E402  -- needs REPO_ROOT above to be importable
@@ -504,6 +513,121 @@ def collect_signed(final_output):
     return 0
 
 
+def release_body(tag, tarballs):
+    """The GitHub release description: the recurring half of the notes, under a heading naming the tag."""
+    if not RELEASE_NOTES.is_file():
+        sys.exit(f"error: {RELEASE_NOTES} does not exist, so there is no release description to publish.")
+    text = RELEASE_NOTES.read_text(encoding="utf-8")
+    if RELEASE_BODY_MARKER not in text:
+        sys.exit(f"error: {RELEASE_NOTES} has no {RELEASE_BODY_MARKER} marker. Everything below it becomes the\n"
+                 "       release description; without it there is nothing to take.")
+    body = text.split(RELEASE_BODY_MARKER, 1)[1].strip()
+    total = sum(tarball.stat().st_size for tarball in tarballs)
+    header = (f"{len(tarballs)} packages, {total / 1024 / 1024:.0f} MB in total, built from `{tag}` and signed.\n"
+              "Download the ones you need and install each with Package Manager.")
+    return f"{header}\n\n{body}\n"
+
+
+def gh(*args, check=True):
+    """Runs gh, returning stdout. gh prints its own errors, so nothing here reformats them."""
+    result = subprocess.run(["gh", *args], text=True, capture_output=True)
+    if check and result.returncode != 0:
+        sys.exit(f"error: gh {' '.join(args)} failed:\n{result.stderr.strip()}")
+    return result.stdout.strip() if result.returncode == 0 else None
+
+
+def verify_release_assets(tarballs, commit, expected_names):
+    """Every asset must be signed and stamped with the commit the tag names.
+
+    This is the check the whole signing pipeline exists to make possible. A release whose downloads were built
+    from some other commit is worse than one with no provenance at all, because the stamp inside each package
+    asserts a lineage that does not hold, and nobody downloading it has a way to notice.
+    """
+    problems = []
+    if expected_names is not None:
+        found = set()
+        for tarball in tarballs:
+            found.add(package_manifest(tarball).get("name"))
+        missing = sorted(expected_names - found)
+        extra = sorted(found - expected_names)
+        if missing:
+            problems.append(f"missing package(s): {', '.join(missing)}")
+        if extra:
+            problems.append(f"unexpected package(s): {', '.join(extra)}")
+
+    origin = origin_url()
+    for tarball in tarballs:
+        if not package_is_signed(tarball):
+            problems.append(f"{tarball.name}: no attestation, so Unity will report it unsigned")
+        stamp = package_manifest(tarball).get("repository")
+        if not stamp:
+            problems.append(f"{tarball.name}: no repository stamp, so it carries no commit provenance")
+            continue
+        if stamp.get("revision") != commit:
+            problems.append(f"{tarball.name}: built from {stamp.get('revision', '')[:10]}, but the tag is "
+                            f"{commit[:10]}")
+        if origin and stamp.get("url") != origin:
+            problems.append(f"{tarball.name}: stamped repository {stamp.get('url')} but origin is {origin}")
+    return problems
+
+
+def publish_release(tag, packages_directory, expected_names):
+    """Creates or updates a draft GitHub release at an existing tag, with the signed packages attached."""
+    if shutil.which("gh") is None:
+        sys.exit("error: --publish needs the GitHub CLI. Install it with 'brew install gh' and run 'gh auth login'.")
+
+    commit = git("rev-parse", f"{tag}^{{commit}}", check=False)
+    if not commit:
+        sys.exit(f"error: no tag '{tag}' in this repository. Create it at the commit the packages were built\n"
+                 "       from -- 'git tag <tag> <commit>' -- so the release and its downloads agree.")
+
+    tarballs = sorted(packages_directory.glob("*.tgz"))
+    if not tarballs:
+        sys.exit(f"error: no .tgz packages in {packages_directory}. Point -o at the collected release output.")
+
+    print(f"  tag:       {tag} -> {commit[:10]}")
+    print(f"  packages:  {len(tarballs)} from {packages_directory}")
+    problems = verify_release_assets(tarballs, commit, expected_names)
+    if problems:
+        print()
+        for problem in problems:
+            print(f"  {problem}")
+        sys.exit(f"error: {len(problems)} problem(s); nothing published.")
+    print("  every package is signed and stamped with the tagged commit")
+
+    remote_tag = git("ls-remote", "--tags", "origin", f"refs/tags/{tag}", check=False)
+    if not remote_tag:
+        print(f"\n  pushing {tag} to origin")
+        git("push", "origin", f"refs/tags/{tag}")
+    elif not remote_tag.startswith(commit):
+        sys.exit(f"error: origin already has a tag '{tag}' at {remote_tag.split()[0][:10]}, not {commit[:10]}.\n"
+                 "       Moving a published tag breaks every checkout of it; use a new tag instead.")
+
+    body_path = SIGN_ROOT / "release-body.md"
+    body_path.parent.mkdir(parents=True, exist_ok=True)
+    body_path.write_text(release_body(tag, tarballs), encoding="utf-8")
+
+    existing = gh("release", "view", tag, "--json", "isDraft", check=False)
+    assets = [str(tarball) for tarball in tarballs]
+    if existing is None:
+        print(f"\n  creating a draft release at {tag}")
+        # A draft, always. The packages have to be tested against a real project and the Asset Store submission
+        # has its own timing, neither of which this script knows anything about; going live is one click away.
+        gh("release", "create", tag, "--draft", "--title", tag, "--notes-file", str(body_path), *assets)
+    else:
+        print(f"\n  a release already exists at {tag}; replacing its notes and assets")
+        gh("release", "edit", tag, "--notes-file", str(body_path))
+        gh("release", "upload", tag, "--clobber", *assets)
+
+    url = gh("release", "view", tag, "--json", "url", "--jq", ".url", check=False)
+    print(f"\n  {len(assets)} asset(s) attached; description from {RELEASE_NOTES.name} via {body_path.name}")
+    if url:
+        print(f"  {url}")
+    print("\nDraft, not published. Review it, then:")
+    print(f"  gh release edit {tag} --draft=false")
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -538,6 +662,9 @@ def main():
                              "with instructions; finish with --collect-signed.")
     parser.add_argument("--collect-signed", action="store_true", dest="collect_signed",
                         help="Verify and collect what the Editor signed. Builds nothing.")
+    parser.add_argument("--publish", metavar="TAG",
+                        help="Attach the packages in -o to a draft GitHub release at TAG, after confirming each "
+                             "one is signed and stamped with the commit TAG names. Builds nothing.")
     parser.add_argument("--in-place", action="store_true",
                         help="Build in the working tree instead of a throwaway snapshot. A rebrand will modify files.")
     args = parser.parse_args()
@@ -575,6 +702,8 @@ def main():
                  "       package is attributed to, and Client.Pack will not sign without one.")
     if args.sign and args.collect_signed:
         sys.exit("error: --sign and --collect-signed are separate phases; the Editor runs between them.")
+    if args.publish and (args.sign or args.collect_signed):
+        sys.exit("error: --publish is the phase after --collect-signed, and runs on its own.")
 
     rebranding = bool(args.package_prefix)
     if rebranding and not args.author:
@@ -607,6 +736,13 @@ def main():
     if not final_output.is_absolute():
         final_output = (REPO_ROOT / final_output).resolve()
     final_output.mkdir(parents=True, exist_ok=True)
+
+    if args.publish:
+        print("Publishing")
+        expected = None
+        if args.package_prefix:
+            expected = {f"{args.package_prefix}.{plugin.lower()}" for plugin in plugins}
+        return publish_release(args.publish, final_output, expected)
 
     if args.collect_signed:
         print("Collecting signed packages")
