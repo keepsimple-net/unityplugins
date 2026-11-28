@@ -536,6 +536,36 @@ def gh(*args, check=True):
     return result.stdout.strip() if result.returncode == 0 else None
 
 
+def remote_tag_commit(tag):
+    """The commit origin's copy of a tag names, or None if origin does not have the tag.
+
+    Asked for an exact refs/tags/<name>, ls-remote advertises the tag object of an annotated tag rather than the
+    commit under it, so comparing what it returns against a commit never matches and every annotated tag looks
+    as though it had been moved. The peel happens locally, which holds whenever the tag was created or fetched
+    here. If it cannot be peeled the object name is returned unchanged, so an object this repository has never
+    seen compares unequal and the caller refuses rather than publishing against an unknown tag.
+    """
+    listing = git("ls-remote", "--tags", "origin", f"refs/tags/{tag}", check=False)
+    if not listing:
+        return None
+    object_name = listing.split()[0]
+    return git("rev-parse", f"{object_name}^{{commit}}", check=False) or object_name
+
+
+def github_repository():
+    """The owner/name origin points at.
+
+    Every gh call names this explicitly. Left to itself gh picks a remote by its own convention, and in a fork
+    with three of them -- the publishing origin, a personal remote for upstream pull requests, and apple -- it
+    chose apple, which is the one repository a release must never be created in.
+    """
+    url = origin_url()
+    match = re.search(r"github\.com[:/]+([^/]+)/(.+?)(?:\.git)?/?$", url)
+    if not match:
+        sys.exit(f"error: origin is '{url}', which is not a GitHub URL, so there is nowhere to publish a release.")
+    return f"{match.group(1)}/{match.group(2)}"
+
+
 def verify_release_assets(tarballs, commit, expected_names):
     """Every asset must be signed and stamped with the commit the tag names.
 
@@ -576,6 +606,7 @@ def publish_release(tag, packages_directory, expected_names):
     if shutil.which("gh") is None:
         sys.exit("error: --publish needs the GitHub CLI. Install it with 'brew install gh' and run 'gh auth login'.")
 
+    repository = github_repository()
     commit = git("rev-parse", f"{tag}^{{commit}}", check=False)
     if not commit:
         sys.exit(f"error: no tag '{tag}' in this repository. Create it at the commit the packages were built\n"
@@ -585,8 +616,9 @@ def publish_release(tag, packages_directory, expected_names):
     if not tarballs:
         sys.exit(f"error: no .tgz packages in {packages_directory}. Point -o at the collected release output.")
 
-    print(f"  tag:       {tag} -> {commit[:10]}")
-    print(f"  packages:  {len(tarballs)} from {packages_directory}")
+    print(f"  repository: {repository}")
+    print(f"  tag:        {tag} -> {commit[:10]}")
+    print(f"  packages:   {len(tarballs)} from {packages_directory}")
     problems = verify_release_assets(tarballs, commit, expected_names)
     if problems:
         print()
@@ -595,36 +627,39 @@ def publish_release(tag, packages_directory, expected_names):
         sys.exit(f"error: {len(problems)} problem(s); nothing published.")
     print("  every package is signed and stamped with the tagged commit")
 
-    remote_tag = git("ls-remote", "--tags", "origin", f"refs/tags/{tag}", check=False)
-    if not remote_tag:
+    remote_commit = remote_tag_commit(tag)
+    if remote_commit is None:
         print(f"\n  pushing {tag} to origin")
+        # Named in full, so this pushes one ref. A bare `git push --tags` would also push the several hundred
+        # per-plug-in tags inherited from the upstream fork.
         git("push", "origin", f"refs/tags/{tag}")
-    elif not remote_tag.startswith(commit):
-        sys.exit(f"error: origin already has a tag '{tag}' at {remote_tag.split()[0][:10]}, not {commit[:10]}.\n"
+    elif remote_commit != commit:
+        sys.exit(f"error: origin already has a tag '{tag}' at {remote_commit[:10]}, not {commit[:10]}.\n"
                  "       Moving a published tag breaks every checkout of it; use a new tag instead.")
 
     body_path = SIGN_ROOT / "release-body.md"
     body_path.parent.mkdir(parents=True, exist_ok=True)
     body_path.write_text(release_body(tag, tarballs), encoding="utf-8")
 
-    existing = gh("release", "view", tag, "--json", "isDraft", check=False)
+    existing = gh("release", "view", tag, "--repo", repository, "--json", "isDraft", check=False)
     assets = [str(tarball) for tarball in tarballs]
     if existing is None:
         print(f"\n  creating a draft release at {tag}")
         # A draft, always. The packages have to be tested against a real project and the Asset Store submission
         # has its own timing, neither of which this script knows anything about; going live is one click away.
-        gh("release", "create", tag, "--draft", "--title", tag, "--notes-file", str(body_path), *assets)
+        gh("release", "create", tag, "--repo", repository, "--draft", "--title", tag,
+           "--notes-file", str(body_path), *assets)
     else:
         print(f"\n  a release already exists at {tag}; replacing its notes and assets")
-        gh("release", "edit", tag, "--notes-file", str(body_path))
-        gh("release", "upload", tag, "--clobber", *assets)
+        gh("release", "edit", tag, "--repo", repository, "--notes-file", str(body_path))
+        gh("release", "upload", tag, "--repo", repository, "--clobber", *assets)
 
-    url = gh("release", "view", tag, "--json", "url", "--jq", ".url", check=False)
+    url = gh("release", "view", tag, "--repo", repository, "--json", "url", "--jq", ".url", check=False)
     print(f"\n  {len(assets)} asset(s) attached; description from {RELEASE_NOTES.name} via {body_path.name}")
     if url:
         print(f"  {url}")
     print("\nDraft, not published. Review it, then:")
-    print(f"  gh release edit {tag} --draft=false")
+    print(f"  gh release edit {tag} --repo {repository} --draft=false")
     return 0
 
 
