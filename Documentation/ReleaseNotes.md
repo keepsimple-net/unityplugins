@@ -34,6 +34,43 @@ In Unity, **Window > Package Manager > + > Install package from tarball**, and p
 `Apple.Core` first. Do not extract the archives yourself — Package Manager unpacks them, and an
 already-extracted folder is not what it expects.
 
+## Package signatures, and what Unity 6.7 does with them
+
+These packages are signed, under the Keep Simple organization. Unity has checked tarball signatures
+since 6.3; from 6.7 it enforces a trust policy, chosen per project in Project Settings under Package
+Manager. For a package signed by an organization you do not belong to — which is what ours is, for
+everyone but us — the three thresholds behave differently:
+
+| Threshold | Result |
+| :--- | :--- |
+| Accept packages from Unity, Asset Store, or my organizations (the default) | Installation is blocked |
+| Accept all signed packages | Installs, after a warning |
+| Accept any package | Installs, after a warning |
+
+So on Unity 6.7 or later, at the default setting, installing these archives is refused. Signing does not
+get around that: the policy turns on whose signature it is, not on whether one is present, and no
+publisher can sign its way into your organization.
+
+**The Asset Store build is accepted at the default threshold.** It is the same content, free, and it
+updates in place. Unless you have a specific reason to use these archives, install from the store.
+
+To use the archives on 6.7+, set the threshold to **Accept all signed packages**. It applies to the
+whole project and to everyone working in it, so treat it as a project decision rather than a per-install
+one. Tightening it later does not uninstall anything already present.
+
+Before 6.7 nothing is blocked. The signature is informational: Package Manager names the signing
+organization and marks the package as originating outside your own.
+
+## Installing from a Git URL will not work
+
+Package Manager can install from a Git URL, and since this is a public repository that is a reasonable
+thing to try. Do not: it appears to succeed and then fails in a way that is hard to diagnose.
+
+The native libraries are build output and are not in the repository — `NativeLibraries~/` is ignored by
+git. A Git URL install therefore fetches the C# and none of the libraries behind it. The package
+resolves, the scripts compile, and every call into a plug-in has nothing to call. Use the `.tgz` or the
+Asset Store, both of which carry the built libraries.
+
 ## macOS: extract with Package Manager, not by double-clicking
 
 A file downloaded with a browser gets macOS's `com.apple.quarantine` flag. Letting Package Manager open
