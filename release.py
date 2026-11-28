@@ -46,6 +46,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent
 ALL_PLUGINS = ["Accessibility", "BackgroundAssets", "Core", "CoreHaptics", "GameController",
@@ -82,21 +83,24 @@ def snapshot_to_worktree(destination):
 
     A temporary index is used so the caller's staged changes are untouched. Ignored files are excluded, which is
     what makes the worktree build from clean rather than inheriting stale native output.
+
+    The index lives in $TMPDIR rather than beside the checkout, because `git add -A` scans the working tree and
+    would capture the index file -- and the .lock git holds open while the add runs -- into the very tree being
+    built. A snapshot could then never equal HEAD even from a clean tree, which defeats the point of taking one.
     """
-    index_file = destination.parent / f".{destination.name}-index"
-    if index_file.exists():
-        index_file.unlink()
+    index_directory = tempfile.mkdtemp(prefix="upi-release-index-")
+    try:
+        environment = dict(os.environ, GIT_INDEX_FILE=str(pathlib.Path(index_directory) / "index"))
+        for args in (["read-tree", "HEAD"], ["add", "-A"]):
+            result = subprocess.run(["git", "-C", str(REPO_ROOT), *args], env=environment,
+                                    text=True, capture_output=True)
+            if result.returncode != 0:
+                sys.exit(f"error: could not snapshot the working tree: {result.stderr.strip()}")
 
-    environment = dict(os.environ, GIT_INDEX_FILE=str(index_file))
-    for args in (["read-tree", "HEAD"], ["add", "-A"]):
-        result = subprocess.run(["git", "-C", str(REPO_ROOT), *args], env=environment,
-                                text=True, capture_output=True)
-        if result.returncode != 0:
-            sys.exit(f"error: could not snapshot the working tree: {result.stderr.strip()}")
-
-    tree = subprocess.run(["git", "-C", str(REPO_ROOT), "write-tree"], env=environment,
-                          text=True, capture_output=True).stdout.strip()
-    index_file.unlink()
+        tree = subprocess.run(["git", "-C", str(REPO_ROOT), "write-tree"], env=environment,
+                              text=True, capture_output=True).stdout.strip()
+    finally:
+        shutil.rmtree(index_directory, ignore_errors=True)
 
     commit = git("commit-tree", tree, "-p", git("rev-parse", "HEAD"), "-m", "release.py snapshot")
     git("worktree", "prune")
