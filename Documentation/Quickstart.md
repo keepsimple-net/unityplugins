@@ -3,69 +3,90 @@
 
 
 # Apple Unity Plug-In Quick Start Guide
-If you're new to working with Unity plug-ins, this guide should get you up and running in no time. Here's what this guide covers:
-* [1. Download](#1-Download) &mdash; Where to find the plug-ins
-* [2. Build](#2-Build) &mdash; Compiling the native libraries
-* [3. Install](#3-Install) &mdash; Adding the plug-ins to your project
 
-## 1. Download
-The first step is to download or clone the [Apple-Unity Plug-ins repository](https://github.com/apple/unityplugins), which contains all of the Apple Unity Plug-ins. Note that you can mix and match which plug-ins you use in your project in any combination with one exception: the Apple.Core plug-in must be installed for any of the other plug-ins to function properly.
+There are three ways to get these plug-ins into a Unity project, in the order most people should try them:
 
-| Plug-In | Readme |
-|:--------|:------|
-| Apple.Core | [Apple.Core Documentation](../plug-ins/Apple.Core/Apple.Core_Unity/Assets/Apple.Core/Documentation~/Apple.Core.md) |
-| Apple.Accessibility | [Apple.Accessibility Documentation](../plug-ins/Apple.Accessibility/Apple.Accessibility_Unity/Assets/Apple.Accessibility/Documentation~/Apple.Accessibility.md) |
-| Apple.CoreHaptics | [Apple.CoreHaptics Documentation](../plug-ins/Apple.CoreHaptics/Apple.CoreHaptics_Unity/Assets/Apple.CoreHaptics/Documentation~/Apple.CoreHaptics.md) |
-| Apple.GameController | [Apple.GameController Documentation](../plug-ins/Apple.GameController/Apple.GameController_Unity/Assets/Apple.GameController/Documentation~/Apple.GameController.md) | 
-| Apple.GameKit | [Apple.GameKit Documentation](../plug-ins/Apple.GameKit/Apple.GameKit_Unity/Assets/Apple.GameKit/Documentation~/Apple.GameKit.md) | 
-| Apple.PHASE | [Apple.PHASE Documentation](../plug-ins/Apple.PHASE/Apple.PHASE_Unity/Assets/Documentation~/Apple.PHASE.md) | 
-| Apple.SpatialController | [Apple.SpatialController Documentation](../plug-ins/Apple.SpatialController/README.md) |
-| Apple.StoreKit | [Apple.StoreKit Documentation](../plug-ins/Apple.StoreKit/Apple.StoreKit_Unity/Assets/Apple.StoreKit/Documentation~/Apple.StoreKit.md) |
+* [1. The Unity Asset Store](#1-the-unity-asset-store) &mdash; free, updates in place, and accepted by Unity's default package security policy
+* [2. A tarball from a GitHub release](#2-a-tarball-from-a-github-release) &mdash; the same packages, signed and built from a tagged commit
+* [3. Build them yourself](#3-build-them-yourself) &mdash; needs Xcode, and is the only option if you want to change the plug-ins
 
-## 2. Build
-After downloading the plug-in(s), you will need to build the native libraries. If you are familiar with Unity plug-ins, these are compiled assets found in a Unity project's `Assets/.../Plugins/{iOS, macOS, tvOS}/` directories. Along with some C# bridging scripts, they enable communication with Apple devices' native technologies.
+Whichever you choose, **Apple.Core has to be installed for any of the other plug-ins to work.** Beyond that you can mix and match in any combination.
 
-For your convenience, there is a Python3 script included in this repo. It requires that you have Xcode, python3, npm, and Unity installed and makes building and managing the native libraries simple. If you don't already have Xcode installed, you can find it [here](https://developer.apple.com/xcode/). This script, `build.py`, is located at the root directory of the repo. The easiest way to build the plug-ins is by running:
+## 1. The Unity Asset Store
+
+The plug-ins are published free as [Enhanced Plug-Ins for Apple Platforms](https://assetstore.unity.com/packages/slug/436524), under the **Keep Simple** publisher.
+
+Add them to your account from the store page, then in the Unity Editor open **Window > Package Manager**, switch the dropdown to **My Assets**, and install **Apple.Core** before any of the others.
+
+Prefer this one. Store packages update in place, and they install at Unity's default package security setting, which the tarballs below do not on Unity 6.7 and later.
+
+## 2. A tarball from a GitHub release
+
+Each [tagged release](https://github.com/keepsimple-net/unityplugins/releases) carries one `.tgz` per plug-in, signed and built from the commit the tag names. Download the ones you want &mdash; `Apple.Core` at minimum &mdash; and add each with [Installing a tarball package](#installing-a-tarball-package) below.
+
+Do not extract the archives yourself. Package Manager unpacks them, and an already-extracted folder is not what it expects.
+
+Two things to know before choosing this path over the store:
+
+* On **Unity 6.7 and later** the project's package security setting has to be **Accept all signed packages**. The default accepts only packages signed by Unity, the Asset Store, or an organization you belong to, and no amount of signing changes that for an outside publisher. [Package signatures](ReleaseNotes.md#package-signatures-and-what-unity-67-does-with-them) covers the thresholds and what each one does.
+* **Installing from a Git URL does not work**, although it looks as though it should. The native libraries are build output and are not in the repository, so such an install resolves, compiles, and then has nothing to call. [The release notes](ReleaseNotes.md#installing-from-a-git-url-will-not-work) explain it.
+
+## 3. Build them yourself
+
+Download or clone this repository. You will need Xcode, python3, npm and Unity installed; if you do not have Xcode, get it [here](https://developer.apple.com/xcode/).
+
+The native libraries have to be compiled before the plug-ins will do anything. If you are familiar with Unity plug-ins, these are the compiled assets under a project's `Assets/.../Plugins/{iOS, macOS, tvOS}/` directories; together with some C# bridging scripts they are what talks to Apple devices' native technologies. `build.py`, at the root of the repository, builds them all:
 
 ```bash
 python3 build.py
 ```
 
-This will build all of the native libraries using `xcodebuild` and then package the Unity plug-ins each into compressed tarball (`.tgz`) files. These `.tgz` packages will be placed in a `Build` directory, located in the repo's base directory.
+That builds every native library with `xcodebuild` and packs each plug-in into a `.tgz`, left in a `Build` directory at the root of the repository. Install those exactly as you would a downloaded release, with [Installing a tarball package](#installing-a-tarball-package) below.
 
-The build script includes a number of options for customizing the build process. To see a summary of these options, run:
+The build script takes a number of options:
 
 ```bash
 python3 build.py --help
-``` 
+```
 
-For more details and usage examples, please see [Advanced Build Script Usage](BuildScript.md).
+For more detail and worked examples, see [Advanced Build Script Usage](BuildScript.md). To build and publish under your own publisher identity rather than ours, see [Redistribution](Redistribution.md).
 
+## Installing a tarball package
 
-## 3. Install
-
-### Unity Package Manager
-Installation of each plug-in is managed via the Unity Package Manager (UPM). This is Unity's integrated package management system and is the preferred means of managing plug-in installation and update. To open the UPM, select **Window > Package Manager** from the Unity Editor menu.
-
-You should now see the UPM window:
+This applies to both the release downloads and anything you build yourself. Installation is managed through the Unity Package Manager (UPM), Unity's integrated package management system. Open it with **Window > Package Manager** from the Editor menu:
 
 ![UPM](Images~/QSG001.png)
 
-To illustrate the steps for installing the packages downloaded from the links above, we'll walk through the steps to install Apple.Core into a Unity project. These steps will be the same for installation of each Apple Unity plug-in.
+Note that referencing a plug-in from a `.tgz` loads it into your project read-only. If you plan to work on the plug-ins themselves, build them from source instead.
 
-### Installing Compressed Tarball Packages
-The fastest way to get going with the plug-ins is to directly reference the tarball packages built in step 2 above. However, please note that directly referencing a plug-in from `.tgz` will load it as read-only into your project. If you plan on contributing to the plug-ins, please see this page (link coming soon) to link the plug-ins and enable local development. For more information on working with each plug-in, be sure to read the corresponding documentation (linked above) to understand their features and suggested usage.
-
-From the UPM window, open the **+** dropdown menu in the upper left corner and choose the option **Add package from tarball...**
+From the UPM window, open the **+** dropdown in the upper left and choose **Install package from tarball...** &mdash; older Editors label the same item **Add package from tarball...**
 
 ![TarballSelection](Images~/QSG002.png)
 
-This will open a pop-up window allowing you to browse to the location of the downloaded tarball.
+A file browser opens. Navigate to the tarball you downloaded or built.
 
 ![Browse](Images~/QSG003.png)
 
-Lastly, select **Open** and the package will be loaded into your project and Unity will compile any plug-in scripts. After compilation finishes, the UPM window should now show the plug-in loaded under the "Custom" heading with a green check mark:
+Select **Open**. The package loads and Unity compiles its scripts; when that finishes the UPM window shows the plug-in under the "Custom" heading with a green check mark:
 
 ![Loaded](Images~/QSG004.png)
 
-Your project can now take advantage of the features associated with the plug-in(s).
+Repeat for each plug-in you want, starting with Apple.Core. Your project can now use the features those plug-ins provide.
+
+## Plug-in documentation
+
+Each plug-in's own documentation covers its features and suggested usage:
+
+| Plug-In | Readme |
+|:--------|:------|
+| Apple.Core | [Apple.Core Documentation](../plug-ins/Apple.Core/Apple.Core_Unity/Assets/Apple.Core/Documentation~/Apple.Core.md) |
+| Apple.Accessibility | [Apple.Accessibility Documentation](../plug-ins/Apple.Accessibility/Apple.Accessibility_Unity/Assets/Apple.Accessibility/Documentation~/Apple.Accessibility.md) |
+| Apple.BackgroundAssets | No readme of its own; see Apple's [Background Assets](https://developer.apple.com/documentation/backgroundassets) documentation |
+| Apple.CoreHaptics | [Apple.CoreHaptics Documentation](../plug-ins/Apple.CoreHaptics/Apple.CoreHaptics_Unity/Assets/Apple.CoreHaptics/Documentation~/Apple.CoreHaptics.md) |
+| Apple.GameController | [Apple.GameController Documentation](../plug-ins/Apple.GameController/Apple.GameController_Unity/Assets/Apple.GameController/Documentation~/Apple.GameController.md) |
+| Apple.GameKit | [Apple.GameKit Documentation](../plug-ins/Apple.GameKit/Apple.GameKit_Unity/Assets/Apple.GameKit/Documentation~/Apple.GameKit.md) |
+| Apple.PHASE | [Apple.PHASE Documentation](../plug-ins/Apple.PHASE/Apple.PHASE_Unity/Assets/Documentation~/Apple.PHASE.md) |
+| Apple.SpatialController | [Apple.SpatialController Documentation](../plug-ins/Apple.SpatialController/README.md) |
+| Apple.StoreKit | [Apple.StoreKit Documentation](../plug-ins/Apple.StoreKit/Apple.StoreKit_Unity/Assets/Apple.StoreKit/Documentation~/Apple.StoreKit.md) |
+
+This repository is a fork of Apple's open-source [Apple Unity Plug-Ins](https://github.com/apple/unityplugins) project, kept in sync with it.
