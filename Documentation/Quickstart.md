@@ -14,7 +14,7 @@ Whichever you choose, **Apple.Core has to be installed for any of the other plug
 
 ## 1. The Unity Asset Store
 
-The plug-ins are published free as [Enhanced Plug-Ins for Apple Platforms](https://assetstore.unity.com/packages/slug/436524), under the **Keep Simple** publisher.
+The plug-ins are published free as [Enhanced Plug-Ins for Apple Platforms](https://assetstore.unity.com/search?q=enhanced+plugins+for+apple+platforms), under the **Keep Simple** publisher.
 
 Add them to your account from the store page, then in the Unity Editor open **Window > Package Manager**, switch the dropdown to **My Assets**, and install **Apple.Core** before any of the others.
 
